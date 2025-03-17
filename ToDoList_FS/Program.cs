@@ -11,9 +11,9 @@ builder.Services.AddControllers();
 builder.Services.AddSingleton<IMongoClient>(s =>
 {
     MongoClientSettings settings = MongoClientSettings.FromUrl(new MongoUrl("mongodb+srv://<REDACTED>:<REDACTED>@<REDACTED>"));
-    settings.ConnectTimeout = TimeSpan.FromSeconds(60);
     settings.SslSettings = new SslSettings { EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls12 };
     return new MongoClient(settings);
+
 });
 
 builder.Services.AddScoped<MongoDBService>();
