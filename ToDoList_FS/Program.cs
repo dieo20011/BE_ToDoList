@@ -13,6 +13,7 @@ builder.Services.AddSingleton<IMongoClient>(s =>
     MongoClientSettings settings = MongoClientSettings.FromUrl(new MongoUrl("mongodb+srv://<REDACTED>:<REDACTED>@<REDACTED>"));
     settings.SslSettings = new SslSettings { EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls12 };
     return new MongoClient(settings);
+
 });
 
 builder.Services.AddScoped<MongoDBService>();
@@ -51,7 +52,6 @@ builder.Services.AddAuthentication(options =>
     };
 });
 
-var app = builder.Build();
 
 // Configure the HTTP request pipeline.
 if (app.Environment.IsDevelopment())
@@ -60,17 +60,21 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
-//app.UseHttpsRedirection();
+app.UseHttpsRedirection();
 app.UseCors("AllowLocalhost4200");
 
 // **Thêm Authentication trước Authorization**
+
+var port = Environment.GetEnvironmentVariable("PORT") ?? "5000";
+builder.WebHost.ConfigureKestrel(options =>
+{
+    options.ListenAnyIP(int.Parse(port));
+});
+var app = builder.Build();
+
+app.UseHttpsRedirection();
+app.MapControllers();
 app.UseAuthentication();
 app.UseAuthorization();
-
-app.MapControllers();
-
-//var port = Environment.GetEnvironmentVariable("PORT") ?? "5000";
-//app.Urls.Add($"http://*:{port}");
-
 app.Run();
 
