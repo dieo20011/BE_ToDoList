@@ -6,19 +6,18 @@ using Microsoft.IdentityModel.Tokens;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// **Cấu hình Kestrel trước khi build**
+// Configure Kestrel to use the PORT environment variable (for Render)
 builder.WebHost.ConfigureKestrel(serverOptions =>
 {
-    // Use port from environment variable (for Render)
     var port = int.Parse(Environment.GetEnvironmentVariable("PORT") ?? "8080");
-    serverOptions.ListenAnyIP(port); // HTTP for Render
+    serverOptions.ListenAnyIP(port);
     
     // Only configure HTTPS on development environment
     if (builder.Environment.IsDevelopment())
     {
         serverOptions.ListenAnyIP(7291, listenOptions =>
         {
-            listenOptions.UseHttps(); // HTTPS
+            listenOptions.UseHttps();
         });
     }
 });
@@ -33,7 +32,16 @@ var mongoConnectionString = Environment.GetEnvironmentVariable("MONGO_CONNECTION
 builder.Services.AddSingleton<IMongoClient>(s =>
 {
     MongoClientSettings settings = MongoClientSettings.FromUrl(new MongoUrl(mongoConnectionString));
-    settings.SslSettings = new SslSettings { EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls12 };
+    
+    // Configure SSL/TLS settings correctly
+    settings.SslSettings = new SslSettings 
+    { 
+        EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls12 
+    };
+    
+    // Set server connection timeout
+    settings.ServerSelectionTimeout = TimeSpan.FromSeconds(5);
+    
     return new MongoClient(settings);
 });
 
