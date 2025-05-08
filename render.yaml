@@ -11,15 +11,13 @@ services:
         value: 8080
       - key: MONGO_CONNECTION_STRING
         value: mongodb+srv://<REDACTED>:<REDACTED>@<REDACTED>
-      - key: MONGO_TLS
-        value: true
-      - key: MONGO_SSL
-        value: true
       - key: JWT_SECRET
         value: <REDACTED_JWT_SECRET>
       - key: ASPNETCORE_ENVIRONMENT
         value: Production
-    healthCheckPath: /swagger
+    healthCheckPath: /health
+    buildCommand: docker build -t todolist-api -f ToDoList_FS/Dockerfile .
+    startCommand: docker run -p 8080:8080 -e PORT=8080 todolist-api
     # Optional: Add the following if your application needs to define custom domains
     # domains:
     #  - api.yourdomain.com 
