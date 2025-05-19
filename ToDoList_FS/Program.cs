@@ -42,20 +42,27 @@ builder.Services.AddHealthChecks();
 var mongoConnectionString = Environment.GetEnvironmentVariable("MONGO_CONNECTION_STRING") ?? 
     "mongodb+srv://<REDACTED>:<REDACTED>@<REDACTED>";
 
+// Remove any ssl/tlsAllowInvalidCertificates from connection string if present
+mongoConnectionString = mongoConnectionString.Replace("&ssl=true", "").Replace("ssl=true", "").Replace("&tlsAllowInvalidCertificates=true", "").Replace("tlsAllowInvalidCertificates=true", "");
+
 builder.Services.AddSingleton<IMongoClient>(s =>
 {
-    MongoClientSettings settings = MongoClientSettings.FromUrl(new MongoUrl(mongoConnectionString));
-    
-    // Configure SSL/TLS settings correctly
-    settings.SslSettings = new SslSettings 
-    { 
-        EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls12 
-    };
-    
-    // Set server connection timeout
-    settings.ServerSelectionTimeout = TimeSpan.FromSeconds(5);
-    
-    return new MongoClient(settings);
+    try
+    {
+        MongoClientSettings settings = MongoClientSettings.FromUrl(new MongoUrl(mongoConnectionString));
+        // Always enforce TLS 1.2
+        settings.SslSettings = new SslSettings 
+        { 
+            EnabledSslProtocols = System.Security.Authentication.SslProtocols.Tls12 
+        };
+        settings.ServerSelectionTimeout = TimeSpan.FromSeconds(5);
+        return new MongoClient(settings);
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"MongoDB connection error: {ex}");
+        throw;
+    }
 });
 
 builder.Services.AddScoped<MongoDBService>();
