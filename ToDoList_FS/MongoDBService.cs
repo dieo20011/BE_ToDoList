@@ -14,14 +14,15 @@ namespace ToDoList_FS
     {
         private readonly IMongoCollection<TodoItem> _todoItems;
         private readonly IMongoCollection<User> _users;
-        private readonly string _jwtSecret = "<REDACTED_JWT_SECRET>";  // 128 bits (16 bytes)
+        private readonly SymmetricSecurityKey _signingKey;
         private readonly IMongoCollection<Holiday> _holidayCollection;
         private readonly IMongoCollection<Court> _courts;
         private readonly IMongoCollection<Player> _players;
         private readonly IMongoCollection<CourtSession> _courtSessions;
 
-        public MongoDBService(IMongoClient mongoClient, IConfiguration configuration)
+        public MongoDBService(IMongoClient mongoClient, SymmetricSecurityKey signingKey)
         {
+            _signingKey = signingKey;
             var database = mongoClient.GetDatabase("Todolist_Paging");
             _todoItems = database.GetCollection<TodoItem>("Paging");
             _users = database.GetCollection<User>("Users");
@@ -104,10 +105,6 @@ namespace ToDoList_FS
 
         private string GenerateJwtToken(User user)
         {
-            var key = _jwtSecret.Length < 32
-                ? Encoding.UTF8.GetBytes(PadOrGenerateKey(_jwtSecret))
-                : Encoding.UTF8.GetBytes(_jwtSecret);
-
             var tokenHandler = new JwtSecurityTokenHandler();
             var tokenDescriptor = new SecurityTokenDescriptor
             {
@@ -117,7 +114,7 @@ namespace ToDoList_FS
         }),
                 Expires = DateTime.UtcNow.AddHours(3),
                 SigningCredentials = new SigningCredentials(
-                    new SymmetricSecurityKey(key),
+                    _signingKey,
                     SecurityAlgorithms.HmacSha256Signature)
             };
 
@@ -125,20 +122,6 @@ namespace ToDoList_FS
             return tokenHandler.WriteToken(token);
         }
 
-        private string PadOrGenerateKey(string originalKey)
-        {
-            if (string.IsNullOrEmpty(originalKey))
-            {
-                return Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
-            }
-
-            if (originalKey.Length < 32)
-            {
-                return originalKey.PadRight(32, 'X');
-            }
-
-            return originalKey;
-        }
         //Task
         public async Task<List<TodoItemResponse>> GetTodoList(string userId, int status = 0)
         {

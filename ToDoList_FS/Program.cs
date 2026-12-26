@@ -5,33 +5,9 @@ using ToDoList_FS.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.AspNetCore.Diagnostics;
 
 var builder = WebApplication.CreateBuilder(args);
-
-// Configure Kestrel to use the PORT environment variable (for Render)
-builder.WebHost.ConfigureKestrel(serverOptions =>
-{
-    var port = int.Parse(Environment.GetEnvironmentVariable("PORT") ?? "8080");
-    serverOptions.ListenAnyIP(port);
-    
-    // Only configure HTTPS on development environment
-    if (builder.Environment.IsDevelopment())
-    {
-        serverOptions.ListenAnyIP(7291, listenOptions =>
-        {
-            listenOptions.UseHttps();
-        });
-    }
-});
-
-// Configure HTTPS redirection to use a specific port in development
-if (builder.Environment.IsDevelopment())
-{
-    builder.Services.AddHttpsRedirection(options =>
-    {
-        options.HttpsPort = 7291;
-    });
-}
 
 // Add services to the container.
 builder.Services.AddControllers();
@@ -41,8 +17,8 @@ builder.Services.AddSignalR();
 builder.Services.AddHealthChecks();
 
 // Get MongoDB connection string from environment or fallback to hardcoded value
-var mongoConnectionString = Environment.GetEnvironmentVariable("MONGO_CONNECTION_STRING") ?? 
-    "mongodb+srv://<REDACTED>:<REDACTED>@<REDACTED>";
+var mongoConnectionString = builder.Configuration["MONGO_CONNECTION_STRING"] ??
+    throw new InvalidOperationException("MONGO_CONNECTION_STRING is required.");
 
 // Remove any ssl/tlsAllowInvalidCertificates from connection string if present
 mongoConnectionString = mongoConnectionString.Replace("&ssl=true", "").Replace("ssl=true", "").Replace("&tlsAllowInvalidCertificates=true", "").Replace("tlsAllowInvalidCertificates=true", "");
@@ -98,9 +74,19 @@ builder.Services.AddCors(options =>
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
 
-// Get JWT Secret from environment or fallback to hardcoded value
-var jwtSecret = Environment.GetEnvironmentVariable("JWT_SECRET") ?? "<REDACTED_JWT_SECRET>";
-var key = Encoding.ASCII.GetBytes(jwtSecret);
+var jwtSecret = builder.Configuration["JWT_SECRET"];
+if (string.IsNullOrWhiteSpace(jwtSecret) || Encoding.UTF8.GetByteCount(jwtSecret) < 32)
+    throw new InvalidOperationException("Configure JWT_SECRET with at least 32 bytes.");
+var signingKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSecret));
+builder.Services.AddSingleton(signingKey);
+builder.Services.AddMemoryCache();
+builder.Services.AddDataProtection();
+builder.Services.AddScoped<TfsConnections>();
+builder.Services.AddHttpClient<TfsReportService>(client =>
+{
+    client.BaseAddress = new Uri("https://tfs.tmtco.dev/TMT01Collection/");
+    client.Timeout = TimeSpan.FromSeconds(25);
+}).ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
 
 builder.Services.AddAuthentication(options =>
 {
@@ -114,7 +100,7 @@ builder.Services.AddAuthentication(options =>
     options.TokenValidationParameters = new TokenValidationParameters
     {
         ValidateIssuerSigningKey = true,
-        IssuerSigningKey = new SymmetricSecurityKey(key),
+        IssuerSigningKey = signingKey,
         ValidateIssuer = false,
         ValidateAudience = false
     };
@@ -122,8 +108,24 @@ builder.Services.AddAuthentication(options =>
 
 var app = builder.Build();
 
-// Use CORS first before any other middleware
+// Apply CORS to successful and error responses.
+app.UseRouting();
 app.UseCors("CorsPolicy");
+app.UseExceptionHandler(errorApp => errorApp.Run(async context =>
+{
+    var exception = context.Features.Get<IExceptionHandlerFeature>()?.Error;
+    var databaseUnavailable = exception is MongoException || exception is TimeoutException;
+    context.Response.StatusCode = databaseUnavailable
+        ? StatusCodes.Status503ServiceUnavailable
+        : StatusCodes.Status500InternalServerError;
+    await context.Response.WriteAsJsonAsync(new
+    {
+        status = false,
+        errorMessage = databaseUnavailable
+            ? "The database is temporarily unavailable. Please try again later."
+            : "Something went wrong. Please try again later."
+    });
+}));
 
 // Add this line to serve static files (for Swagger UI)
 app.UseStaticFiles();

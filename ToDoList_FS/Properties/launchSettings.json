@@ -1,5 +1,14 @@
 {
   "profiles": {
+    "LocalMongo": {
+      "commandName": "Project",
+      "launchBrowser": false,
+      "applicationUrl": "https://localhost:7293",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development",
+        "MONGO_CONNECTION_STRING": "mongodb://127.0.0.1:27017/?directConnection=true"
+      }
+    },
     "http": {
       "commandName": "Project",
       "launchBrowser": true,
@@ -23,6 +32,14 @@
       "useSSL": true,
       "sslPort": 7291,
       "httpPort": 5148
+    },
+    "IIS Express": {
+      "commandName": "IISExpress",
+      "launchBrowser": true,
+      "launchUrl": "swagger",
+      "environmentVariables": {
+        "ASPNETCORE_ENVIRONMENT": "Development"
+      }
     }
   },
   "$schema": "http://json.schemastore.org/launchsettings.json",

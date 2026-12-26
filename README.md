@@ -11,7 +11,7 @@ Follow these steps to fix deployment issues and successfully deploy the applicat
 Make sure these environment variables are set in your Render Dashboard:
 
 - `MONGO_CONNECTION_STRING`: Your MongoDB connection string (e.g., `mongodb+srv://user:password@cluster.mongodb.net/?retryWrites=true&w=majority`)
-- `JWT_SECRET`: Secret key for JWT token generation
+- `JWT_SECRET`: Required random secret of at least 32 UTF-8 bytes, shared by JWT signing and validation. Changing it invalidates existing sessions.
 - `ASPNETCORE_ENVIRONMENT`: Set to `Production`
 
 The `PORT` variable is automatically set by Render.
@@ -57,7 +57,42 @@ If you encounter "exit status 1" errors in Render:
 - Ensure all required environment variables are set
 - Check SSL/TLS certificate issues
 
+## Sprint report
+
+Each signed-in account can connect to TMT01Collection from Sprint. Use a PAT with
+project read and Work Items read permissions. Work Items write is needed for status updates.
+GET /api/tfs/connection returns the display name, TFS identity and visible projects.
+PUT accepts name and pat. DELETE removes the stored secret. The JWT subject determines
+the MongoDB connection record. Tfs__OwnerId and Tfs__Pat are optional legacy defaults
+only for the matching account until it saves or disconnects a personal connection.
+
+GET /api/tfs/sprint?project=<guid>&start=2026-04-01&end=2026-04-30 uses inclusive
+UTC+7 dates (up to 92 days), cached per user, connection, project and range for two
+minutes. Use refresh=true to bypass. A work item is included if the PAT owner changed
+it or it was assigned to them on a revision in the range. The chart counts personal
+edits. The sprint filter, assignment and status reflect the latest revision.
+PATCH /api/tfs/sprint/{id}/state takes project (GUID), revision and state. Only
+currently assigned Tasks and Bugs in the chosen project are editable.
+
+Use host secrets for JWT_SECRET and MONGO_CONNECTION_STRING. Persist and protect
+the ASP.NET Core Data Protection key ring across restarts and replicas. Losing the
+keys requires reconnecting each account. Do not log request bodies or PATs.
+The API host must reach tfs.tmtco.dev. No background sync runs.
+
 ## Local Development
+
+For the Angular development server on localhost:4200, use the LocalMongo profile
+at https://localhost:7293. Run these commands from the backend repo with Docker running.
+
+```powershell
+# First run only. The volume starts empty, so sign up locally.
+docker run -d --name todo-dev-mongo -p 127.0.0.1:27017:27017 -v todo-dev-data:/data/db mongo:7.0
+# On later runs use docker start todo-dev-mongo instead of docker run.
+dotnet run --project ToDoList_FS --configuration Release --launch-profile LocalMongo
+```
+
+The local database is separate from Atlas. The other launch profiles below
+use different ports and database settings.
 
 To run the application locally **without Docker** (recommended if Docker is not installed or not running):
 
@@ -80,9 +115,9 @@ the IDE is trying to run the **Docker** launch profile but Docker Desktop is not
 
 **Fix options:**
 
-1. **Run without Docker (easiest)**  
-   - In Visual Studio / Cursor: choose the **"http"** (or **"Project"**) launch profile instead of **"Docker"**, then run/debug.  
+1. **Run without Docker (easiest)**
+   - In Visual Studio / Cursor: choose the **"http"** (or **"Project"**) launch profile instead of **"Docker"**, then run/debug.
    - Or from terminal: `dotnet run --project ToDoList_FS` (no Docker).
 
-2. **Use Docker**  
-   - Install [Docker Desktop](https://www.docker.com/products/docker-desktop/), start it once so it creates `AppData\Roaming\Docker\settings.json`, then use the Docker profile if you want. 
+2. **Use Docker**
+   - Install [Docker Desktop](https://www.docker.com/products/docker-desktop/), start it once so it creates `AppData\Roaming\Docker\settings.json`, then use the Docker profile if you want.
