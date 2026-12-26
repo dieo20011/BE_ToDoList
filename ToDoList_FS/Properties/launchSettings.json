@@ -3,7 +3,7 @@
     "LocalMongo": {
       "commandName": "Project",
       "launchBrowser": false,
-      "applicationUrl": "https://localhost:7293",
+      "applicationUrl": "https://localhost:7294",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development",
         "MONGO_CONNECTION_STRING": "mongodb://127.0.0.1:27017/?directConnection=true"

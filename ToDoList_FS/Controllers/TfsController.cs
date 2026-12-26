@@ -41,7 +41,7 @@ public class TfsController(TfsConnections connections, TfsReportService reports)
     {
         var account = await connections.Get(user, ct);
         if (account == null) return NoContent();
-        return Ok(await reports.Connect(account.Value.Name, account.Value.Pat, ct));
+        return Ok(await reports.Connect(account.Value.Name, account.Value.Pat, ct, user, account.Value.Version));
     }, ct);
 
     [HttpPut("connection")]
@@ -63,21 +63,35 @@ public class TfsController(TfsConnections connections, TfsReportService reports)
         return NoContent();
     }, ct);
 
-    private async Task Select(string user, Guid project, CancellationToken ct)
+    private async Task Select(string user, Guid project, CancellationToken ct, bool refresh = false)
     {
         var account = await connections.Get(user, ct) ?? throw new UnauthorizedAccessException();
-        var info = await reports.Connect(account.Name, account.Pat, ct);
+        var info = await reports.Connect(account.Name, account.Pat, ct, user, account.Version, refresh);
         reports.SelectProject(info, project, user, account.Version);
     }
 
+    [HttpGet("work")]
+    public Task<IActionResult> Work(Guid project, CancellationToken ct) => Run(async user =>
+    {
+        await Select(user, project, ct);
+        return Ok(await reports.OpenWork(ct));
+    }, ct);
+
     [HttpGet("sprint")]
     public Task<IActionResult> Sprint(Guid project, DateOnly start, DateOnly end, CancellationToken ct,
-        [FromQuery] bool refresh = false) => Run(async user =>
+        bool refresh = false, int page = 1, int pageSize = 10, string? iteration = null,
+        string type = "All", DateOnly? day = null, bool assignedOnly = true,
+        bool board = false, [FromQuery] int[]? columnPages = null) => Run(async user =>
     {
-        if (start.Year < 1900 || end.Year >= 9999 || end < start || end.DayNumber - start.DayNumber >= 92)
-            return BadRequest(new { errorMessage = "Chọn khoảng thời gian hợp lệ, tối đa 92 ngày mỗi lần." });
-        await Select(user, project, ct);
-        return Ok(await reports.Read(start, end, ct, refresh));
+        if (page < 1 || pageSize is < 1 or > 100 || type is not ("All" or "Task" or "Bug") ||
+            day < start || day > end)
+            return BadRequest(new { errorMessage = "Trang, số mục hoặc bộ lọc không hợp lệ." });
+        if (start.Year < 1900 || end.Year >= 9999 || end < start)
+            return BadRequest(new { errorMessage = "Chọn khoảng thời gian hợp lệ." });
+        await Select(user, project, ct, refresh);
+        var report = await reports.Read(start, end, ct, refresh);
+        return Ok(report.Page(page, pageSize, iteration, type, day, assignedOnly,
+            board ? columnPages ?? [] : null));
     }, ct);
 
     [HttpPatch("sprint/{id:int:min(1)}/state")]

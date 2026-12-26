@@ -61,14 +61,18 @@ If you encounter "exit status 1" errors in Render:
 
 Each signed-in account can connect to TMT01Collection from Sprint. Use a PAT with
 project read and Work Items read permissions. Work Items write is needed for status updates.
-GET /api/tfs/connection returns the display name, TFS identity and visible projects.
+GET /api/tfs/connection returns 204 when disconnected, otherwise hasPat=true,
+the display name, TFS identity and visible projects. The PAT stays on the server.
 PUT accepts name and pat. DELETE removes the stored secret. The JWT subject determines
 the MongoDB connection record. Tfs__OwnerId and Tfs__Pat are optional legacy defaults
 only for the matching account until it saves or disconnects a personal connection.
 
 GET /api/tfs/sprint?project=<guid>&start=2026-04-01&end=2026-04-30 uses inclusive
-UTC+7 dates (up to 92 days), cached per user, connection, project and range for two
-minutes. Use refresh=true to bypass. A work item is included if the PAT owner changed
+UTC+7 dates, cached per user, connection, project and range for two
+minutes. Use refresh=true to bypass. Pass page (one-based), pageSize (1–100,
+default 10), iteration, day and type (All, Task or Bug). The server returns the
+requested items and filtered total. MongoDB TfsHistory stores per-account, per-project work item snapshots, including titles, states and daily activity. Changing or disconnecting the PAT clears that account’s snapshots. On a cache miss or manual refresh the API checks visible IDs and revision numbers in batches and reloads changed or missing histories. Ranges over 366 days omit empty chart columns. The chart and summary cover the selected
+iteration across pages, independent of day and type filters. A work item is included if the PAT owner changed
 it or it was assigned to them on a revision in the range. The chart counts personal
 edits. The sprint filter, assignment and status reflect the latest revision.
 PATCH /api/tfs/sprint/{id}/state takes project (GUID), revision and state. Only
@@ -82,7 +86,7 @@ The API host must reach tfs.tmtco.dev. No background sync runs.
 ## Local Development
 
 For the Angular development server on localhost:4200, use the LocalMongo profile
-at https://localhost:7293. Run these commands from the backend repo with Docker running.
+at https://localhost:7294. Run these commands from the backend repo with Docker running.
 
 ```powershell
 # First run only. The volume starts empty, so sign up locally.
