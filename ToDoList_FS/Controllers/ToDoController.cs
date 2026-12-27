@@ -1,12 +1,15 @@
+using Microsoft.AspNetCore.Authorization;
+using System.Security.Claims;
 ﻿using Microsoft.AspNetCore.Mvc;
 using ToDoList_FS.Model;
 
 namespace ToDoList_FS.Controllers
 {
     [Route("api/todo")]
-    [ApiController]
+    [ApiController, Authorize]
     public class ToDoController : BaseAPIController
     {
+        private string Owner => User.FindFirstValue(ClaimTypes.NameIdentifier) ?? throw new UnauthorizedAccessException();
         private readonly MongoDBService _mongoDBService;
 
         // Sử dụng Dependency Injection
@@ -18,6 +21,7 @@ namespace ToDoList_FS.Controllers
         [HttpGet("get/{id}")]
         public async Task<IActionResult> GetTodoList(string id, [FromQuery] int? status)
         {
+            if (id != Owner) return Forbid();
             // Use the provided status or default to 0 (All) if not provided
             // Status values:
             // 0 = All (no filter)
@@ -32,6 +36,7 @@ namespace ToDoList_FS.Controllers
         [HttpPost("add")]
         public async Task<IActionResult> AddTask([FromBody] TodoItemRequest todo)
         {
+            if (todo.UserId != Owner) return Forbid();
             if (!ModelState.IsValid)
             {
                 var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
@@ -55,6 +60,7 @@ namespace ToDoList_FS.Controllers
         [HttpPut("update/{id}")]
         public async Task<IActionResult> UpdateTask(string id, [FromBody] TodoItemRequest todo)
         {
+            if (todo.UserId != Owner) return Forbid();
             if (!ModelState.IsValid)
             {
                 var errors = ModelState.Values.SelectMany(v => v.Errors).Select(e => e.ErrorMessage).ToList();
@@ -78,14 +84,14 @@ namespace ToDoList_FS.Controllers
         [HttpDelete("delete/{id}")]
         public async Task<IActionResult> DeleteTask(string id)
         {
-            await _mongoDBService.DeleteTask(id);
+            await _mongoDBService.DeleteTask(id, Owner);
             return SuccessResult("Xóa task thành công");
         }
 
         [HttpGet("task/{id}")]
         public async Task<IActionResult> GetTaskById(string id)
         {
-            var task = await _mongoDBService.GetTaskById(id);
+            var task = await _mongoDBService.GetTaskById(id, Owner);
             if (task == null)
             {
                 return NotFound("Task not found");

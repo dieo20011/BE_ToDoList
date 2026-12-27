@@ -10,6 +10,9 @@ namespace ToDoList_FS.Model
         [BsonRepresentation(BsonType.ObjectId)]
         public string? Id { get; set; }
         
+        [BsonElement("sessionVersion")]
+        public int SessionVersion { get; set; }
+
         [BsonElement("username")]
         public string? UserName { get; set; }
         

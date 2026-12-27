@@ -66,49 +66,50 @@ namespace ToDoList_FS
             }
 
             string hashPassword = BCrypt.Net.BCrypt.HashPassword(newPassword);
-            var update = Builders<User>.Update.Set(u => u.Password, hashPassword);
-            var result = await _users.UpdateOneAsync(u => u.Id == id, update);
+            var update = Builders<User>.Update.Set(u => u.Password, hashPassword).Inc(u => u.SessionVersion, 1);
+            var result = await _users.UpdateOneAsync(u => u.Id == id && u.Password == user.Password, update);
             return result.ModifiedCount > 0;
         }
-        public async Task<string> RegisterUser(string username, string password, string fullname, string email)
+        private static readonly string DummyHash = BCrypt.Net.BCrypt.HashPassword(Guid.NewGuid().ToString());
+        public async Task<User?> Authenticate(string username, string password)
         {
-            var existingUser = await _users.Find(u => u.UserName == username).FirstOrDefaultAsync();
-            var existingEmail = await _users.Find(u => u.Email == email).FirstOrDefaultAsync();
-            if (existingUser != null)
-            {
-                return "Username đã tồn tại";
-            }
-            if (existingEmail != null)
-            {
-                return "Email đã tồn tại";
-            }
-
-            var hashedPassword = BCrypt.Net.BCrypt.HashPassword(password);
-            var user = new User { 
-                UserName = username, 
-                Password = hashedPassword, 
-                FullName = fullname,
-                Email = email
-            };
-            await _users.InsertOneAsync(user);
-
-            return GenerateJwtToken(user);
-        }
-        public async Task<string> Login(string username, string password)
-        {
-            var existingUser = await _users.Find(u => u.UserName == username).FirstOrDefaultAsync();
-            if(existingUser == null || !BCrypt.Net.BCrypt.Verify(password, existingUser.Password)) {
-                return "Invalid username or password";
-            }
-            return GenerateJwtToken(existingUser);
+            var user = await _users.Find(u => u.UserName == username).FirstOrDefaultAsync();
+            return BCrypt.Net.BCrypt.Verify(password, user?.Password ?? DummyHash) ? user : null;
         }
 
-        private string GenerateJwtToken(User user)
+        public Task<bool> AccountExists(User user) =>
+            _users.Find(u => u.UserName == user.UserName || u.Email == user.Email).AnyAsync();
+
+        private static readonly SemaphoreSlim Registration = new(1, 1);
+        public async Task<string?> CompleteLogin(User user, bool verified)
+        {
+            if (user.Id == null)
+            {
+                await Registration.WaitAsync();
+                try
+                {
+                    if (await AccountExists(user)) return null;
+                    await _users.InsertOneAsync(user);
+                }
+                finally { Registration.Release(); }
+            }
+            else
+            {
+                var current = await GetUserById(user.Id);
+                if (current == null || current.Password != user.Password || current.Email != user.Email) return null;
+                user = current;
+            }
+            return GenerateJwtToken(user, verified);
+        }
+
+        private string GenerateJwtToken(User user, bool verified)
         {
             var tokenHandler = new JwtSecurityTokenHandler();
             var tokenDescriptor = new SecurityTokenDescriptor
             {
                 Subject = new ClaimsIdentity(new[] {
+            new Claim("session_version", user.SessionVersion.ToString()),
+            new Claim("email_otp", verified ? "yes" : "no"),
             new Claim(ClaimTypes.Name, user.UserName),
             new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()) // Add user ID for more context
         }),
@@ -214,7 +215,7 @@ namespace ToDoList_FS
                 return ServiceResult.Failure("Task with this title already exists in the same day");
             }
 
-            var filter = Builders<TodoItem>.Filter.Eq(todo => todo.Id, id);
+            var filter = Builders<TodoItem>.Filter.Where(todo => todo.Id == id && todo.UserId == item.UserId);
             var request = Builders<TodoItem>.Update
                 .Set(todo => todo.Title, item.Title)
                 .Set(todo => todo.Status, item.Status)
@@ -231,9 +232,9 @@ namespace ToDoList_FS
             
             return ServiceResult.Success("Update task successfully");
         }
-        public async Task DeleteTask(string id)
+        public async Task DeleteTask(string id, string owner)
         {
-            var filter = Builders<TodoItem>.Filter.Eq(todo => todo.Id, id);
+            var filter = Builders<TodoItem>.Filter.Where(todo => todo.Id == id && todo.UserId == owner);
             await _todoItems.DeleteOneAsync(filter);
         }
 
@@ -380,9 +381,9 @@ namespace ToDoList_FS
                 .ToListAsync();
         }
 
-        public async Task<TodoItemResponse> GetTaskById(string id)
+        public async Task<TodoItemResponse> GetTaskById(string id, string owner)
         {
-            var task = await _todoItems.Find(todo => todo.Id == id).FirstOrDefaultAsync();
+            var task = await _todoItems.Find(todo => todo.Id == id && todo.UserId == owner).FirstOrDefaultAsync();
             if (task == null) return null;
             return new TodoItemResponse
             {

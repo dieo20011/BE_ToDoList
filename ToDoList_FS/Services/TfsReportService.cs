@@ -15,7 +15,12 @@ public sealed class TfsReportService(HttpClient client, IMemoryCache cache, IMon
     }
     public record Change(DateOnly Date, string State, bool Closed);
     public record Item(int Id, string Title, string Type, string State, int Revision, bool AssignedToOwner,
-        string Iteration, Change[] Changes);
+        string Iteration, Change[] Changes)
+    {
+        public string[] Tags { get; init; } = [];
+        public string? StartedOn { get; init; }
+        public string? ClosedOn { get; init; }
+    }
     public record Daily(DateOnly Date, int Tasks, int Bugs, int Issues, int Count);
     public record Report(DateOnly Start, DateOnly End, DateTimeOffset Updated, Item[] Items)
     {
@@ -66,7 +71,7 @@ public sealed class TfsReportService(HttpClient client, IMemoryCache cache, IMon
 
     // Store full daily history once so overlapping ranges reuse the same revision.
     private record Snapshot(string Id, string User, int Revision, string Payload);
-    private record HistoryData(Item Item, int[] AssignedDays);
+    private record HistoryData(Item Item, int[] AssignedDays, int Schema = 0);
     private readonly IMongoCollection<Snapshot> snapshots =
         mongo.GetDatabase("Todolist_Paging").GetCollection<Snapshot>("TfsHistory");
     private string userId = "";
@@ -150,10 +155,10 @@ public sealed class TfsReportService(HttpClient client, IMemoryCache cache, IMon
         var items = new List<Item>();
         foreach (var batch in ids.Chunk(100))
         {
-            var url = $"{project.Id}/_apis/wit/workitems?ids={string.Join(",", batch)}&fields=System.Id,System.Rev&api-version=5.0";
+            var url = $"{project.Id}/_apis/wit/workitems?ids={string.Join(",", batch)}&fields=System.Id,System.Rev,System.Tags&api-version=5.0";
             var metadata = await client.GetFromJsonAsync<JsonElement>(url, ct);
             var revisions = metadata.GetProperty("value").EnumerateArray().ToDictionary(
-                x => x.GetProperty("id").GetInt32(), x => x.GetProperty("rev").GetInt32());
+                x => x.GetProperty("id").GetInt32(), x => (Revision: x.GetProperty("rev").GetInt32(), Tags: ReadTags(x.GetProperty("fields"))));
             var keys = batch.Select(id => $"{scope}:{id}").ToArray();
             var saved = (await snapshots.Find(x => keys.Contains(x.Id)).ToListAsync(ct)).ToDictionary(x => x.Id);
             await Parallel.ForEachAsync(batch, new ParallelOptions { MaxDegreeOfParallelism = 4, CancellationToken = ct },
@@ -161,8 +166,9 @@ public sealed class TfsReportService(HttpClient client, IMemoryCache cache, IMon
                 {
                     var snapshotKey = $"{scope}:{id}";
                     HistoryData history;
-                    if (saved.TryGetValue(snapshotKey, out var snapshot) && snapshot.Revision == revisions[id])
-                        history = JsonSerializer.Deserialize<HistoryData>(snapshot.Payload)!;
+                    if (saved.TryGetValue(snapshotKey, out var snapshot) && snapshot.Revision == revisions[id].Revision &&
+                        JsonSerializer.Deserialize<HistoryData>(snapshot.Payload) is { Schema: 1 } savedHistory)
+                        history = savedHistory;
                     else
                     {
                         history = await History(id, token);
@@ -171,7 +177,7 @@ public sealed class TfsReportService(HttpClient client, IMemoryCache cache, IMon
                     }
                     var changes = history.Item.Changes.Where(c => c.Date >= start && c.Date <= end).ToArray();
                     if (changes.Length > 0 || history.AssignedDays.Any(d => d >= start.DayNumber && d <= end.DayNumber))
-                        lock (items) items.Add(history.Item with { Changes = changes });
+                        lock (items) items.Add(history.Item with { Changes = changes, Tags = revisions[id].Tags });
                 });
         }
         var report = new Report(start, end, DateTimeOffset.UtcNow, items.OrderByDescending(x => x.Id).ToArray());
@@ -234,7 +240,34 @@ public sealed class TfsReportService(HttpClient client, IMemoryCache cache, IMon
         assignee.ValueKind == JsonValueKind.Object &&
         assignee.TryGetProperty("id", out var id) && id.GetGuid() == owner;
 
-    public async Task UpdateState(int id, int revision, string state, CancellationToken ct)
+    public async Task<object> WorkDetails(int id, CancellationToken ct)
+    {
+        var item = await client.GetFromJsonAsync<JsonElement>(
+            $"{project.Id}/_apis/wit/workitems/{id}?api-version=5.0", ct);
+        var fields = item.GetProperty("fields");
+        if (fields.GetProperty("System.TeamProject").GetString() != project.Name)
+            throw new UnauthorizedAccessException();
+
+        string? Text(string key) => fields.TryGetProperty(key, out var field) ? field.ToString() : null;
+        string? Person(string key) => fields.TryGetProperty(key, out var field) &&
+            field.ValueKind == JsonValueKind.Object && field.TryGetProperty("displayName", out var name)
+                ? name.GetString() : Text(key);
+        return new {
+            assignedTo = Person("System.AssignedTo"), createdBy = Person("System.CreatedBy"),
+            created = Text("System.CreatedDate"), updated = Text("System.ChangedDate"),
+            area = Text("System.AreaPath"), priority = Text("Microsoft.VSTS.Common.Priority"),
+            severity = Text("Microsoft.VSTS.Common.Severity"), parent = Text("System.Parent"),
+            description = Text("System.Description"), repro = Text("Microsoft.VSTS.TCM.ReproSteps"),
+            acceptance = Text("Microsoft.VSTS.Common.AcceptanceCriteria")
+        };
+    }
+
+    private static string[] ReadTags(JsonElement fields) =>
+        fields.TryGetProperty("System.Tags", out var value) && value.GetString() is string tags
+            ? tags.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            : [];
+
+    public async Task UpdateState(int id, int revision, string state, bool addTestAlpha, CancellationToken ct)
     {
         var url = $"{project.Id}/_apis/wit/workitems/{id}?api-version=5.0";
         var current = await client.GetFromJsonAsync<JsonElement>(url, ct);
@@ -246,10 +279,22 @@ public sealed class TfsReportService(HttpClient client, IMemoryCache cache, IMon
             !AssignedToOwner(fields))
             throw new HttpRequestException("Work item changed", null, System.Net.HttpStatusCode.Conflict);
 
-        var patch = new object[] {
+        var patch = new List<object> {
             new { op = "test", path = "/rev", value = revision },
             new { op = "add", path = "/fields/System.State", value = state }
         };
+        var tags = ReadTags(fields);
+        var type = fields.GetProperty("System.WorkItemType").GetString();
+        var hasAlpha = tags.Contains("alpha", StringComparer.OrdinalIgnoreCase);
+        var resolveAlphaIssue = type == "Issue" && state == "Resolved" && hasAlpha;
+        if (resolveAlphaIssue || addTestAlpha)
+        {
+            if (!resolveAlphaIssue && (!hasAlpha || (type, state) is not (("Bug", "Resolved") or ("Task", "Closed"))))
+                throw new HttpRequestException("Invalid alpha transition", null, System.Net.HttpStatusCode.Conflict);
+
+            if (!tags.Contains("test-alpha", StringComparer.OrdinalIgnoreCase))
+                patch.Add(new { op = "add", path = "/fields/System.Tags", value = string.Join("; ", tags.Append("test-alpha")) });
+        }
         using var body = new StringContent(JsonSerializer.Serialize(patch), Encoding.UTF8, "application/json-patch+json");
         using var response = await client.PatchAsync(url, body, ct);
         response.EnsureSuccessStatusCode();
@@ -259,6 +304,7 @@ public sealed class TfsReportService(HttpClient client, IMemoryCache cache, IMon
     private async Task<HistoryData> History(int id, CancellationToken ct)
     {
         int revision = 0;
+        string? startDate = null, firstActive = null, closedOn = null;
         var assignedDays = new HashSet<int>();
         string iteration = "";
         bool assigned = false;
@@ -280,6 +326,10 @@ public sealed class TfsReportService(HttpClient client, IMemoryCache cache, IMon
                 title = f.GetProperty("System.Title").GetString()!;
                 var date = DateOnly.FromDateTime(f.GetProperty("System.ChangedDate")
                     .GetDateTimeOffset().ToOffset(TimeSpan.FromHours(7)).DateTime);
+                startDate = FieldDate(f, "Microsoft.VSTS.Scheduling.StartDate");
+                if (state == "Active") firstActive ??= date.ToString("O");
+                if (state != "Closed") closedOn = null;
+                else if (previous != "Closed") closedOn = date.ToString("O");
                 iteration = f.GetProperty("System.IterationPath").GetString()!;
                 if (f.GetProperty("System.TeamProject").GetString() != project.Name) continue;
                 if (assigned) assignedDays.Add(date.DayNumber);
@@ -291,6 +341,10 @@ public sealed class TfsReportService(HttpClient client, IMemoryCache cache, IMon
         }
         var daily = changes.GroupBy(c => c.Date)
             .Select(g => new Change(g.Key, g.Last().State, g.Any(x => x.Closed))).ToArray();
-        return new HistoryData(new Item(id, title, type, state, revision, assigned, iteration, daily), assignedDays.ToArray());
+        return new HistoryData(new Item(id, title, type, state, revision, assigned, iteration, daily)
+        {
+            StartedOn = startDate ?? firstActive,
+            ClosedOn = closedOn
+        }, assignedDays.ToArray(), 1);
     }
 }

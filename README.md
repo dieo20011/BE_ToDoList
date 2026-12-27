@@ -125,3 +125,13 @@ the IDE is trying to run the **Docker** launch profile but Docker Desktop is not
 
 2. **Use Docker**
    - Install [Docker Desktop](https://www.docker.com/products/docker-desktop/), start it once so it creates `AppData\Roaming\Docker\settings.json`, then use the Docker profile if you want.
+
+## Email verification for Panda
+
+Set these server environment variables before restarting the API. Use the host secret store or .NET user secrets for local development. Keep credentials out of Angular, launchSettings.json and Git.
+
+- SMTP_USER is the sending Gmail account.
+- SMTP_APP_PASSWORD is the app password for that account, with spaces removed.
+- AUTH_EMAIL_OTP=true enables verification for login and registration. Without this flag, sign-in uses passwords alone. With it enabled a delivery failure blocks sign-in.
+
+Use a single API instance for this setup. Codes, cooldowns and attempt counters live in process memory. A restart cancels pending codes. Gmail SMTP needs outbound STARTTLS on port 587. Confirm existing account emails are correct before enabling this flag. Enabling it invalidates sessions issued without email verification. For multiple replicas use shared atomic challenge storage and distributed rate limits. Configure trusted proxy addresses at deployment so IP limits see the client address.

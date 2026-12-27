@@ -1,3 +1,4 @@
+using System.Threading.RateLimiting;
 using MongoDB.Driver;
 using System.Text;
 using ToDoList_FS;
@@ -80,6 +81,14 @@ if (string.IsNullOrWhiteSpace(jwtSecret) || Encoding.UTF8.GetByteCount(jwtSecret
 var signingKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSecret));
 builder.Services.AddSingleton(signingKey);
 builder.Services.AddMemoryCache();
+builder.Services.AddSingleton<LoginCodes>();
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = 429;
+    options.AddPolicy("auth", (HttpContext ctx) =>
+        RateLimitPartition.GetFixedWindowLimiter(ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = 15, Window = TimeSpan.FromMinutes(1) }));
+});
 builder.Services.AddDataProtection();
 builder.Services.AddScoped<TfsConnections>();
 builder.Services.AddHttpClient<TfsReportService>(client =>
@@ -99,6 +108,8 @@ builder.Services.AddAuthentication(options =>
     options.SaveToken = true;
     options.TokenValidationParameters = new TokenValidationParameters
     {
+        ValidateLifetime = true,
+        ClockSkew = TimeSpan.Zero,
         ValidateIssuerSigningKey = true,
         IssuerSigningKey = signingKey,
         ValidateIssuer = false,
@@ -153,8 +164,29 @@ if (app.Environment.IsDevelopment())
     app.UseHttpsRedirection();
 }
 
+app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
+app.Use(async (context, next) =>
+{
+    var endpoint = context.GetEndpoint();
+    if (context.User.Identity?.IsAuthenticated == true &&
+        endpoint?.Metadata.GetMetadata<Microsoft.AspNetCore.Authorization.IAuthorizeData>() != null &&
+        endpoint.Metadata.GetMetadata<Microsoft.AspNetCore.Authorization.IAllowAnonymous>() == null)
+    {
+        var id = context.User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        var version = context.User.FindFirst("session_version")?.Value ?? "0";
+        var requireOtp = context.RequestServices.GetRequiredService<LoginCodes>().Enabled;
+        var db = context.RequestServices.GetRequiredService<MongoDBService>();
+        if (id == null || (requireOtp && context.User.FindFirst("email_otp")?.Value != "yes") ||
+            (await db.GetUserById(id))?.SessionVersion.ToString() != version)
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            return;
+        }
+    }
+    await next();
+});
 
 app.MapControllers();
 app.MapHub<ToDoList_FS.Hubs.CourtHub>("/courtHub");

@@ -9,7 +9,7 @@ namespace ToDoList_FS.Controllers;
 public class TfsController(TfsConnections connections, TfsReportService reports) : ControllerBase
 {
     public record Credentials(string Name, string Pat);
-    public record StateUpdate(Guid Project, int Revision, string State);
+    public record StateUpdate(Guid Project, int Revision, string State, bool AddTestAlpha = false);
 
     private async Task<IActionResult> Run(Func<string, Task<IActionResult>> action, CancellationToken ct)
     {
@@ -77,6 +77,13 @@ public class TfsController(TfsConnections connections, TfsReportService reports)
         return Ok(await reports.OpenWork(ct));
     }, ct);
 
+    [HttpGet("sprint/{id:int:min(1)}")]
+    public Task<IActionResult> WorkDetails(int id, Guid project, CancellationToken ct) => Run(async user =>
+    {
+        await Select(user, project, ct);
+        return Ok(await reports.WorkDetails(id, ct));
+    }, ct);
+
     [HttpGet("sprint")]
     public Task<IActionResult> Sprint(Guid project, DateOnly start, DateOnly end, CancellationToken ct,
         bool refresh = false, int page = 1, int pageSize = 10, string? iteration = null,
@@ -100,7 +107,7 @@ public class TfsController(TfsConnections connections, TfsReportService reports)
         if (update.Revision < 1 || update.State is not ("New" or "Active" or "Resolved" or "Closed"))
             return BadRequest(new { errorMessage = "Trạng thái hoặc phiên bản không hợp lệ." });
         await Select(user, update.Project, ct);
-        await reports.UpdateState(id, update.Revision, update.State, ct);
+        await reports.UpdateState(id, update.Revision, update.State, update.AddTestAlpha, ct);
         return NoContent();
     }, ct);
 }

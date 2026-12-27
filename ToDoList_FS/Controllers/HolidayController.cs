@@ -1,12 +1,15 @@
+using Microsoft.AspNetCore.Authorization;
+using System.Security.Claims;
 using Microsoft.AspNetCore.Mvc;
 using ToDoList_FS.Model;
 
 namespace ToDoList_FS.Controllers
 {
     [Route("api/holiday")]
-    [ApiController]
+    [ApiController, Authorize]
     public class HolidayController : BaseAPIController
     {
+        private string Owner => User.FindFirstValue(ClaimTypes.NameIdentifier) ?? throw new UnauthorizedAccessException();
         private readonly MongoDBService _mongoDBService;
 
         public HolidayController(MongoDBService mongoDBService)
@@ -23,6 +26,7 @@ namespace ToDoList_FS.Controllers
             [FromQuery] int pageSize = 10,
             [FromQuery] string? keyword = null)
         {
+            if (userId != Owner) return Forbid();
             if (string.IsNullOrWhiteSpace(userId))
                 return ErrorResult("User ID is required");
             if (pageIndex < 1)
@@ -44,6 +48,7 @@ namespace ToDoList_FS.Controllers
         [HttpGet("detail/{userId}/{holidayId}")]
         public async Task<IActionResult> GetHolidayById(string? userId, string? holidayId)
         {
+            if (userId != Owner) return Forbid();
             if (string.IsNullOrWhiteSpace(userId))
                 return ErrorResult("User ID is required");
             if (string.IsNullOrWhiteSpace(holidayId))
@@ -59,6 +64,7 @@ namespace ToDoList_FS.Controllers
         [HttpPost("add")]
         public async Task<IActionResult> AddHoliday([FromBody] HolidayDTO? holidayDto)
         {
+            if (holidayDto?.UserId != Owner) return Forbid();
             if (holidayDto == null)
                 return ErrorResult("Invalid request data");
             if (!ModelState.IsValid)
@@ -78,6 +84,7 @@ namespace ToDoList_FS.Controllers
         [HttpPut("update/{id}")]
         public async Task<IActionResult> UpdateHoliday(string? id, [FromBody] HolidayDTO? holidayDto)
         {
+            if (holidayDto?.UserId != Owner) return Forbid();
             if (string.IsNullOrWhiteSpace(id))
                 return ErrorResult("Holiday ID is required");
             if (holidayDto == null)
@@ -102,6 +109,7 @@ namespace ToDoList_FS.Controllers
         [HttpDelete("delete/{userId}/{id}")]
         public async Task<IActionResult> DeleteHoliday(string? userId, string? id)
         {
+            if (userId != Owner) return Forbid();
             if (string.IsNullOrWhiteSpace(userId))
                 return ErrorResult("User ID is required");
             if (string.IsNullOrWhiteSpace(id))
@@ -117,6 +125,7 @@ namespace ToDoList_FS.Controllers
         [HttpGet("all/{userId}")]
         public async Task<IActionResult> GetAllHolidays(string? userId)
         {
+            if (userId != Owner) return Forbid();
             if (string.IsNullOrWhiteSpace(userId))
                 return ErrorResult("User ID is required");
 
