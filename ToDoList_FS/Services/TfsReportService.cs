@@ -16,7 +16,7 @@ public sealed class TfsReportService(HttpClient client, IMemoryCache cache, IMon
     public record Change(DateOnly Date, string State, bool Closed);
     public record Item(int Id, string Title, string Type, string State, int Revision, bool AssignedToOwner,
         string Iteration, Change[] Changes);
-    public record Daily(DateOnly Date, int Tasks, int Bugs, int Count);
+    public record Daily(DateOnly Date, int Tasks, int Bugs, int Issues, int Count);
     public record Report(DateOnly Start, DateOnly End, DateTimeOffset Updated, Item[] Items)
     {
         public object Page(int page, int pageSize, string? iteration, string type, DateOnly? day,
@@ -36,7 +36,7 @@ public sealed class TfsReportService(HttpClient client, IMemoryCache cache, IMon
             {
                 var count = byDate[date].Count();
                 var tasks = byDate[date].Count(t => t == "Task");
-                days.Add(new Daily(date, tasks, count - tasks, count));
+                days.Add(new Daily(date, tasks, byDate[date].Count(t => t == "Bug"), byDate[date].Count(t => t == "Issue"), count));
             }
             // Keep past contributions in the chart even when the list shows current assignments only.
             var rows = scope.Where(i => (!assignedOnly || i.AssignedToOwner) &&
@@ -56,7 +56,7 @@ public sealed class TfsReportService(HttpClient client, IMemoryCache cache, IMon
             }).Where(c => c.state != "Other" || c.total > 0).ToArray();
             return new {
                 Start, End, Updated, iterations, days, page, pageSize, total = rows.Length,
-                edited = edited.Length, tasks = edited.Count(i => i.Type == "Task"),
+                issues = edited.Count(i => i.Type == "Issue"), edited = edited.Length, tasks = edited.Count(i => i.Type == "Task"),
                 closed = edited.Count(i => i.State is "Closed" or "Done"),
                 columns,
                 items = columns == null ? rows.Skip((page - 1) * pageSize).Take(pageSize).ToArray() : Array.Empty<Item>()
@@ -138,7 +138,7 @@ public sealed class TfsReportService(HttpClient client, IMemoryCache cache, IMon
             var lower = from == start ? "" : $"AND [System.CreatedDate] >= '{Utc(from)}' ";
             var query = "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project " +
                 lower + $"AND [System.CreatedDate] < '{Utc(until)}' AND [System.ChangedDate] >= '{Utc(start)}' " +
-                "AND [System.WorkItemType] IN ('Task','Bug') AND (EVER [System.ChangedBy] = @Me OR EVER [System.AssignedTo] = @Me)";
+                "AND [System.WorkItemType] IN ('Task','Bug','Issue') AND (EVER [System.ChangedBy] = @Me OR EVER [System.AssignedTo] = @Me)";
             using var result = await client.PostAsJsonAsync($"{project.Id}/_apis/wit/wiql?timePrecision=true&api-version=5.0", new { query }, ct);
             result.EnsureSuccessStatusCode();
             var json = await result.Content.ReadFromJsonAsync<JsonElement>(ct);
@@ -200,8 +200,8 @@ public sealed class TfsReportService(HttpClient client, IMemoryCache cache, IMon
     public async Task<OpenItem[]> OpenWork(CancellationToken ct)
     {
         const string query = "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project " +
-            "AND [System.AssignedTo] = @Me AND [System.WorkItemType] IN ('Task','Bug') " +
-            "AND [System.State] IN ('New','Active','Resolved') ORDER BY [System.ChangedDate] DESC";
+            "AND [System.AssignedTo] = @Me AND [System.WorkItemType] IN ('Task','Bug','Issue') " +
+            "AND [System.State] NOT IN ('Closed','Done','Removed','Completed') ORDER BY [System.ChangedDate] DESC";
         using var result = await client.PostAsJsonAsync($"{project.Id}/_apis/wit/wiql?api-version=5.0", new { query }, ct);
         result.EnsureSuccessStatusCode();
         var json = await result.Content.ReadFromJsonAsync<JsonElement>(ct);
@@ -214,7 +214,7 @@ public sealed class TfsReportService(HttpClient client, IMemoryCache cache, IMon
         {
             var f = item.GetProperty("fields");
             var state = f.GetProperty("System.State").GetString()!;
-            if (!AssignedToOwner(f) || state is not ("New" or "Active" or "Resolved") ||
+            if (!AssignedToOwner(f) || state is ("Closed" or "Done" or "Removed" or "Completed") ||
                 f.GetProperty("System.TeamProject").GetString() != project.Name) continue;
             var priority = f.TryGetProperty("Microsoft.VSTS.Common.Priority", out var p) ? p.GetInt32() : 2;
             rows.Add(new OpenItem(item.GetProperty("id").GetInt32(), f.GetProperty("System.Title").GetString()!,
@@ -241,7 +241,7 @@ public sealed class TfsReportService(HttpClient client, IMemoryCache cache, IMon
         var fields = current.GetProperty("fields");
 
         if (current.GetProperty("rev").GetInt32() != revision ||
-            fields.GetProperty("System.WorkItemType").GetString() is not ("Task" or "Bug") ||
+            fields.GetProperty("System.WorkItemType").GetString() is not ("Task" or "Bug" or "Issue") ||
             fields.GetProperty("System.TeamProject").GetString() != project.Name ||
             !AssignedToOwner(fields))
             throw new HttpRequestException("Work item changed", null, System.Net.HttpStatusCode.Conflict);

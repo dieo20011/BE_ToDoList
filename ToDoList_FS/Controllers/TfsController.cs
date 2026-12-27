@@ -83,7 +83,7 @@ public class TfsController(TfsConnections connections, TfsReportService reports)
         string type = "All", DateOnly? day = null, bool assignedOnly = true,
         bool board = false, [FromQuery] int[]? columnPages = null) => Run(async user =>
     {
-        if (page < 1 || pageSize is < 1 or > 100 || type is not ("All" or "Task" or "Bug") ||
+        if (page < 1 || pageSize is < 1 or > 100 || type is not ("All" or "Task" or "Bug" or "Issue") ||
             day < start || day > end)
             return BadRequest(new { errorMessage = "Trang, số mục hoặc bộ lọc không hợp lệ." });
         if (start.Year < 1900 || end.Year >= 9999 || end < start)
